@@ -1,0 +1,52 @@
+name: Mac instant update E2E (macOS 15 + 26) - click, self-swap, hand-off, new version reports at once
+
+# Runs the version under test (A) and the same source numbered one step up (B) on REAL Macs, both built with throwaway
+# trust keys made on the runner. A mock control plane on 127.0.0.1 signs a release that offers B. Production is never
+# contacted and no production key exists here. See scripts/ci/mac-instant-update-e2e.mjs for every check.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  instant-update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Machine
+        run: sw_vers; uname -m; node --version
+      - name: Unit tests (mirror)
+        run: node --test test/*.test.js
+      - name: Throwaway trust keys (private keys stay in RUNNER_TEMP)
+        run: node scripts/ci/mac-instant-update-e2e.mjs keys "$RUNNER_TEMP/keys"
+      - name: Build A - the version under test
+        run: |
+          set -euo pipefail
+          bash scripts/setup-tool/build-mac.sh
+          cp scratch/release-candidates/SunoCoverBotSetup-mac.tar.gz "$RUNNER_TEMP/A.tar.gz"
+          node -e "const m=require('fs').readFileSync('scripts/setup-tool/main.mjs','utf8').match(/'darwin' \? '([\d.]+)'/);require('fs').appendFileSync(process.env.GITHUB_ENV,'A_VERSION='+m[1]+'\n')"
+      - name: Build B - same source, next version number
+        run: |
+          set -euo pipefail
+          node -e "const f='scripts/setup-tool/main.mjs',fs=require('fs');fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace(/('darwin' \? ')[\d.]+'/,'\$12.3.99\''))"
+          grep -n "TOOL_VERSION =" scripts/setup-tool/main.mjs
+          rm -rf scratch/setup-tool-mac-build scratch/release-candidates
+          bash scripts/setup-tool/build-mac.sh
+          cp scratch/release-candidates/SunoCoverBotSetup-mac.tar.gz "$RUNNER_TEMP/B.tar.gz"
+          git checkout -- scripts/setup-tool/main.mjs
+      - name: Instant update journey (A -> B)
+        run: node scripts/ci/mac-instant-update-e2e.mjs run "$RUNNER_TEMP/A.tar.gz" "$RUNNER_TEMP/B.tar.gz" "$RUNNER_TEMP/keys" "$A_VERSION" 2.3.99 "$RUNNER_TEMP/receipt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-instant-update-${{ matrix.os }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: ignore
+          retention-days: 14

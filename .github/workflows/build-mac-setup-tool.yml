@@ -1,0 +1,56 @@
+name: Build Mac Setup Tool (candidate only)
+on:
+  workflow_dispatch:
+    inputs:
+      production_trust:
+        description: 'Use production public keys'
+        required: false
+        default: true
+        type: boolean
+      runner:
+        description: 'macOS arm64 runner image'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
+  push:
+    branches: [master, main, feature/suno-cognitive-runtime, feature/update-control-center]
+    paths: ["scripts/setup-tool/**", ".github/workflows/build-mac-setup-tool.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: test -f package-lock.json && npm ci || true
+      - name: Public test trust for an unpublishable candidate
+        if: ${{ inputs.production_trust != true && github.event_name != 'workflow_dispatch' }}
+        run: node test/helpers/ciPublicTrust.mjs
+      - run: bash scripts/setup-tool/build-mac.sh
+      - name: Verify candidate identity and URL schemes
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="scratch/setup-tool-mac-build/SunoCoverBotSetup.app"
+          plutil -p "$APP/Contents/Info.plist"
+          "$APP/Contents/Resources/SunoCoverBotSetup-core" --selftest-file scratch/setup-tool-mac-build/selftest.json
+          test -f scratch/release-candidates/SunoCoverBotSetup-mac.tar.gz
+          shasum -a 256 scratch/release-candidates/SunoCoverBotSetup-mac.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SunoCoverBotSetup-mac-test-candidate-not-approved
+          path: |
+            scratch/release-candidates/*mac*.tar.gz*
+            scratch/setup-tool-mac-build/component.json
+            scratch/setup-tool-mac-build/selftest.json
+          if-no-files-found: ignore
+          retention-days: 7
